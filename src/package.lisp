@@ -82,6 +82,9 @@
 
    ;; JSON & MCP stdio server
    #:*obsidian-exporter*
+   #:*obsidian-importer*
+   #:*dron-saver*
+   #:*dron-loader*
    #:json-parse
    #:json-encode
    #:json-obj

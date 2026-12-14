@@ -14,8 +14,17 @@
                              (:file "mcp"))))
   :in-order-to ((test-op (test-op :rhema/tests))))
 
+(defsystem :rhema/dron
+  :description "S-expression DRON codec and store persistence for Rhema"
+  :version "0.2.0"
+  :license "CC0-1.0"
+  :depends-on (:rhema)
+  :serial t
+  :components ((:module "src"
+                :components ((:file "dron")))))
+
 (defsystem :rhema/obsidian
-  :description "Obsidian Markdown vault exporter for Rhema stores"
+  :description "Obsidian Markdown vault exporter and importer for Rhema stores"
   :version "0.2.0"
   :license "CC0-1.0"
   :depends-on (:rhema)
@@ -36,7 +45,7 @@
   :description "Test suite for Rhema"
   :version "0.2.0"
   :license "CC0-1.0"
-  :depends-on (:rhema :rhema/obsidian :rhema/clython)
+  :depends-on (:rhema :rhema/dron :rhema/obsidian :rhema/clython)
   :serial t
   :components ((:module "tests"
                 :components ((:file "rhema-tests"))))

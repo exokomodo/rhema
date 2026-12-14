@@ -16,14 +16,15 @@ Rhema (Greek ῥῆμα — the spoken, performative word) embeds LLMs and symbo
 
 ## Architecture & ASDF Systems
 
-`rhema.asd` defines four composable systems:
+`rhema.asd` defines five composable systems:
 
 | System | Depends On | Purpose |
 |--------|------------|---------|
 | `:rhema` | `:uiop` (+ `sb-bsd-sockets`) | Stratified Datalog engine, undo-log/snapshot rollback transactions, Unix & loopback TCP socket REPL server, zero-dep JSON parser/emitter, stdio JSON-RPC 2.0 MCP server |
-| `:rhema/obsidian` | `:rhema` | Exports facts, inferred relations, and graph entities into an Obsidian Markdown vault (`_index.md` MOC, YAML frontmatter, `[[wikilinks]]`, tags) |
+| `:rhema/dron` | `:rhema` | Summa S-expression DRON text parser/formatter (`nil`, `#t`, `#f`, ints/hex, floats, escaped strings, `#x"..."` bytes, `:kw`, symbols, `@ref`, `^tag`/`#tag`, `(...)`, `{...}`) and `.dron` store serialization (`store->dron`, `dron->store`, `save-store-dron`, `load-store-dron`) |
+| `:rhema/obsidian` | `:rhema` | Bidirectional Obsidian Markdown vault exporter (`_index.md` MOC, YAML frontmatter, `[[wikilinks]]`, tags) and recursive vault importer (`import-obsidian-vault`, `import-vault`) |
 | `:rhema/clython` | `:rhema` | Dynamic bridge to [`exokomodo/clython`](https://github.com/exokomodo/clython) via `(asdf:find-system :clython nil)` with graceful diagnostics when absent |
-| `:rhema/tests` | `:rhema`, `:rhema/obsidian`, `:rhema/clython` | Unit & integration test suite (`asdf:test-system :rhema`) |
+| `:rhema/tests` | `:rhema`, `:rhema/dron`, `:rhema/obsidian`, `:rhema/clython` | Unit & integration test suite (`asdf:test-system :rhema`) |
 
 ## Quick Start
 
@@ -93,13 +94,28 @@ The legacy `library/server.lisp` (`:rhema-server` package) acts as a backwards-c
 - `rhema_query`
 - `rhema_explain`
 - `rhema_transaction` (`begin`, `commit`, `rollback`, `status`, `journal`)
-- `rhema_export_obsidian`
+- `rhema_export_obsidian` / `rhema_import_obsidian`
+- `rhema_save_dron` / `rhema_load_dron`
 
-### Obsidian Vault Export (`:rhema/obsidian`)
+### DRON Persistence & Codec (`:rhema/dron`)
+
+```lisp
+(asdf:load-system :rhema/dron)
+(rhema.dron:dron-parse "^Entity {:id @hero :hp 100 :tags (:fast :brave) :raw #x\"deadbeef\"}")
+(rhema.dron:save-store-dron s #p"/tmp/knowledge.dron")
+(let ((restored (rhema.dron:load-store-dron #p"/tmp/knowledge.dron")))
+  (rhema:query restored '(path "a" ?target)))
+```
+
+### Obsidian Vault Export & Import (`:rhema/obsidian`)
 
 ```lisp
 (asdf:load-system :rhema/obsidian)
 (rhema.obsidian:export-obsidian-vault s #p"/tmp/my-vault/" :vault-name "Knowledge Graph")
+;; Recursively imports .md notes (skipping hidden dirs & _index.md), YAML frontmatter tags/props, and [[wikilinks]]
+;; Asserts normalized (:note slug title), (:note-tag slug tag), (:links-to src target), (:note-prop slug key val)
+(let ((vault-store (rhema.obsidian:import-obsidian-vault #p"/tmp/my-vault/")))
+  (rhema:query vault-store '(links-to ?src ?dst)))
 ```
 
 ### Clython Bridge (`:rhema/clython`)
