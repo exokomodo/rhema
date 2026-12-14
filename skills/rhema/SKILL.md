@@ -295,3 +295,22 @@ Common packages:
 
 Signals `sb-ext:timeout` after 10 seconds — caught by the server's error handler
 and returned as `ERROR: Timeout`.
+
+---
+
+## Composable ASDF Library & MCP Server
+
+Rhema can also be used directly as a zero-Quicklisp ASDF library on SBCL (`rhema.asd`):
+
+- `:rhema` — stratified Datalog store (`make-store`, `assert-fact`, `retract-fact`, `add-rule`, `query`, `explain`), rollback transactions (`with-transaction`, `begin-transaction`, `commit-transaction`, `rollback-transaction`, `make-snapshot`), Unix/loopback TCP socket server (`start-server`, `stop-server`), and zero-dep JSON-RPC 2.0 stdio MCP server (`run-mcp-stdio`).
+- `:rhema/obsidian` — exports facts and inferred relationships into an Obsidian Markdown vault (`export-obsidian-vault`) with YAML frontmatter, `[[wikilinks]]`, tags, and `_index.md`.
+- `:rhema/clython` — dynamic bridge to `exokomodo/clython` (`ensure-clython`, `register-rhema-module`, `eval-python`) with safe diagnostics when `:clython` or `:cl-ppcre` is absent.
+- `:rhema/tests` — test suite (`make test`, `make check`).
+
+Run the MCP stdio server directly without Quicklisp:
+
+```bash
+make mcp
+```
+
+`library/server.lisp` remains backwards-compatible as a shim to `:rhema` for `scripts/init.lisp.template` and `scripts/sbcl-repl.sh`.

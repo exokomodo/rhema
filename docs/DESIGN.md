@@ -429,11 +429,36 @@ A runaway `(loop)` or memory-hungry computation could consume the host. Options:
 
 ## Milestones
 
-- [ ] **M1:** SBCL background process management (start, stop, health check)
-- [ ] **M2:** Delimiter-based eval with result extraction
-- [ ] **M3:** Library save/load with auto-initialization
-- [ ] **M4:** OpenClaw skill packaging (SKILL.md + scripts)
-- [ ] **M5:** Agent self-test (agent builds and uses its own tools end-to-end)
-- [ ] **M6:** MCP server (`rhema_eval` tool, opencode + OpenClaw integration)
-- [ ] **M7:** Multi-dialect support (Babashka, Guile)
-- [ ] **M8:** ClawHub packaging and distribution
+- [x] **M1:** SBCL background process management (start, stop, health check)
+- [x] **M2:** Delimiter-based eval with result extraction
+- [x] **M3:** Library save/load with auto-initialization
+- [x] **M4:** OpenClaw skill packaging (SKILL.md + scripts)
+- [x] **M5:** Lean composable ASDF library (`:rhema`, `:rhema/obsidian`, `:rhema/clython`, `:rhema/tests`) with zero Quicklisp runtime dependencies
+- [ ] **M6:** Multi-dialect packaging & ClawHub distribution
+
+---
+
+## Milestone 5 — Composable Common Lisp Library Architecture
+
+To make Rhema lightweight, embeddable, and CI-friendly on bare SBCL (without requiring Quicklisp or Node.js at runtime), Milestone 5 reorganizes Rhema into composable ASDF systems in `rhema.asd`:
+
+### System Graph
+
+```
+:uiop + sb-bsd-sockets
+        │
+        ▼
+     :rhema  (package, datalog, rollback, server, mcp)
+     ├──▶ :rhema/obsidian  (Markdown vault + _index.md MOC exporter)
+     ├──▶ :rhema/clython   (dynamic bridge to exokomodo/clython)
+     └──▶ :rhema/tests     (end-to-end test suite via asdf:test-system)
+```
+
+### Key Architectural Decisions
+
+1. **Zero Quicklisp runtime dependencies:** `:rhema` depends solely on `:uiop` (bundled with ASDF) and SBCL's built-in `sb-bsd-sockets`. JSON parsing/serialization (`src/mcp.lisp`), stratified Datalog (`src/datalog.lisp`), and undo-log/snapshot rollback (`src/rollback.lisp`) are implemented in pure Common Lisp.
+2. **Stratified Datalog with semi-naive fixpoint & provenance:** Supports ground fact assertion/retraction, positive & `(not ...)` negated body literals (including existential wildcards `?_` and comparisons `=`, `/=`, `<`, `<=`, `>`, `>=`), Bellman-Ford stratification cycle detection, semi-naive incremental evaluation, and recursive derivation provenance trees (`explain`).
+3. **Transactional checkpoint/rollback:** `with-transaction`, `begin-transaction`, `commit-transaction`, `rollback-transaction` maintain an undo log and committed change journal over EDB facts and rules, alongside deep `make-snapshot` / `restore-snapshot`.
+4. **Protocol-compatible socket server (`src/server.lisp` + `library/server.lisp`):** Supports both Unix domain sockets and loopback TCP while preserving the `===RHEMA-BEGIN===` / `===RHEMA-END===` framing protocol. `library/server.lisp` exposes `:rhema-server` as a backwards-compatible shim so `scripts/init.lisp.template` and `scripts/sbcl-repl.sh` remain valid.
+5. **Pure-CL MCP stdio server (`src/mcp.lisp`):** Implements JSON-RPC 2.0 over stdin/stdout (`initialize`, `notifications/initialized`, `tools/list`, `tools/call`) exposing `rhema_assert`, `rhema_retract`, `rhema_add_rule`, `rhema_query`, `rhema_explain`, `rhema_transaction`, and `rhema_export_obsidian`.
+6. **Dynamic Clython bridge (`src/clython-bridge.lisp`):** Probes `(asdf:find-system :clython nil)` and its dependencies dynamically so `:rhema/clython` loads cleanly even when `:clython` or `:cl-ppcre` is not installed, while providing full bidirectional `import rhema` bindings when available.
