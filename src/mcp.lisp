@@ -3,11 +3,20 @@
 (in-package :rhema)
 
 ;;; ============================================================
-;;; Optional Obsidian exporter hook (set by :rhema/obsidian)
+;;; Optional subsystem hooks (set by :rhema/obsidian and :rhema/dron)
 ;;; ============================================================
 
 (defvar *obsidian-exporter* nil
   "Hook function (lambda (store output-dir &key include-inferred vault-name)) registered by :rhema/obsidian.")
+
+(defvar *obsidian-importer* nil
+  "Hook function (lambda (vault-dir &optional store)) registered by :rhema/obsidian.")
+
+(defvar *dron-saver* nil
+  "Hook function (lambda (store path &key pretty)) registered by :rhema/dron.")
+
+(defvar *dron-loader* nil
+  "Hook function (lambda (path &optional store &key merge)) registered by :rhema/dron.")
 
 ;;; ============================================================
 ;;; Zero-dependency RFC 8259 JSON parser & emitter
@@ -415,17 +424,80 @@ T -> true, :FALSE -> false, :NULL -> null."
                                  "output_dir" (json-obj "type" "string" "description" "Target directory path for Obsidian vault")
                                  "include_inferred" (json-obj "type" "boolean" "description" "Include derived IDB facts (default true)")
                                  "vault_name" (json-obj "type" "string" "description" "Optional vault title for _index.md"))
-                   "required" '("output_dir")))))
+                   "required" '("output_dir")))
+   (json-obj
+    "name" "rhema_import_obsidian"
+    "description" "Import Markdown notes, YAML frontmatter tags/properties, and [[wikilinks]] from an Obsidian vault into the Rhema store."
+    "inputSchema" (json-obj
+                   "type" "object"
+                   "properties" (json-obj
+                                 "vault_dir" (json-obj "type" "string" "description" "Source directory path of the Obsidian vault"))
+                   "required" '("vault_dir")))
+   (json-obj
+    "name" "rhema_save_dron"
+    "description" "Serialize the Rhema store's EDB facts and rules to an S-expression .dron file."
+    "inputSchema" (json-obj
+                   "type" "object"
+                   "properties" (json-obj
+                                 "path" (json-obj "type" "string" "description" "Destination .dron file path")
+                                 "pretty" (json-obj "type" "boolean" "description" "Pretty-print DRON output (default true)"))
+                   "required" '("path")))
+   (json-obj
+    "name" "rhema_load_dron"
+    "description" "Load EDB facts and rules from a .dron file into the Rhema store."
+    "inputSchema" (json-obj
+                   "type" "object"
+                   "properties" (json-obj
+                                 "path" (json-obj "type" "string" "description" "Source .dron file path")
+                                 "merge" (json-obj "type" "boolean" "description" "Merge into existing store instead of replacing contents (default false)"))
+                   "required" '("path")))))
+
+(defun %load-optional-system (system-name)
+  "Attempt silent ASDF load of SYSTEM-NAME without polluting MCP stdout."
+  (ignore-errors
+    (let ((*standard-output* *error-output*)
+          (*trace-output* *error-output*)
+          (*compile-verbose* nil)
+          (*load-verbose* nil))
+      (asdf:load-system system-name :verbose nil))))
+
+(defun %ensure-hook (hook-val system-name label)
+  (or hook-val
+      (progn
+        (%load-optional-system system-name)
+        (symbol-value (ecase system-name
+                        (:rhema/obsidian
+                         (if (string= label "exporter")
+                             '*obsidian-exporter*
+                             '*obsidian-importer*))
+                        (:rhema/dron
+                         (if (string= label "saver")
+                             '*dron-saver*
+                             '*dron-loader*)))))
+      (error 'rhema-error
+             :message (format nil "~A is not loaded (~A unavailable)" label system-name))))
 
 (defun %call-obsidian-exporter (store output-dir include-inferred vault-name)
   "Invoke registered *OBSIDIAN-EXPORTER* (attempting dynamic load of :rhema/obsidian if needed)."
-  (unless *obsidian-exporter*
-    (ignore-errors (asdf:load-system :rhema/obsidian :verbose nil)))
-  (unless *obsidian-exporter*
-    (error 'rhema-error :message "Obsidian exporter is not loaded (:rhema/obsidian unavailable)"))
-  (funcall *obsidian-exporter* store output-dir
-           :include-inferred include-inferred
-           :vault-name (or vault-name "Rhema Vault")))
+  (let ((fn (%ensure-hook *obsidian-exporter* :rhema/obsidian "exporter")))
+    (funcall fn store output-dir
+             :include-inferred include-inferred
+             :vault-name (or vault-name "Rhema Vault"))))
+
+(defun %call-obsidian-importer (store vault-dir)
+  "Invoke registered *OBSIDIAN-IMPORTER* (attempting dynamic load of :rhema/obsidian if needed)."
+  (let ((fn (%ensure-hook *obsidian-importer* :rhema/obsidian "importer")))
+    (funcall fn vault-dir store)))
+
+(defun %call-dron-saver (store path pretty)
+  "Invoke registered *DRON-SAVER* (attempting dynamic load of :rhema/dron if needed)."
+  (let ((fn (%ensure-hook *dron-saver* :rhema/dron "saver")))
+    (funcall fn store path :pretty pretty)))
+
+(defun %call-dron-loader (store path merge)
+  "Invoke registered *DRON-LOADER* (attempting dynamic load of :rhema/dron if needed)."
+  (let ((fn (%ensure-hook *dron-loader* :rhema/dron "loader")))
+    (funcall fn path store :merge merge)))
 
 (defun %dispatch-tool-call (server id tool-name arguments)
   "Execute MCP tool TOOL-NAME with ARGUMENTS hash-table and return JSON-RPC response."
@@ -605,6 +677,73 @@ T -> true, :FALSE -> false, :NULL -> null."
                                        "fact_count" (getf summary :fact-count)
                                        "file_count" (length files)
                                        "files" files))))
+           (error (c)
+             (%jsonrpc-ok id (%tool-text-result (json-obj "error" (format nil "~A" c))
+                                                :is-error t))))))
+
+      ((string= tool-name "rhema_import_obsidian")
+       (let ((vault-dir (json-get args "vault_dir")))
+         (unless (and (stringp vault-dir) (plusp (length vault-dir)))
+           (return-from %dispatch-tool-call
+             (%jsonrpc-err id -32602 "Missing required argument: vault_dir (string)")))
+         (handler-case
+             (multiple-value-bind (_imported-store summary)
+                 (%call-obsidian-importer store vault-dir)
+               (declare (ignore _imported-store))
+               (let ((files (mapcar #'namestring (getf summary :files))))
+                 (%jsonrpc-ok id
+                              (%tool-text-result
+                               (json-obj "vault_dir" (namestring (getf summary :vault-dir))
+                                         "note_count" (getf summary :note-count)
+                                         "tag_count" (getf summary :tag-count)
+                                         "link_count" (getf summary :link-count)
+                                         "prop_count" (getf summary :prop-count)
+                                         "fact_count" (getf summary :fact-count)
+                                         "file_count" (length files)
+                                         "files" files)))))
+           (error (c)
+             (%jsonrpc-ok id (%tool-text-result (json-obj "error" (format nil "~A" c))
+                                                :is-error t))))))
+
+      ((string= tool-name "rhema_save_dron")
+       (let ((path (json-get args "path"))
+             (pretty-arg (json-get args "pretty" t)))
+         (unless (and (stringp path) (plusp (length path)))
+           (return-from %dispatch-tool-call
+             (%jsonrpc-err id -32602 "Missing required argument: path (string)")))
+         (handler-case
+             (let ((pretty (if (eq pretty-arg :false) nil t)))
+               (multiple-value-bind (saved-path summary)
+                   (%call-dron-saver store path pretty)
+                 (%jsonrpc-ok id
+                              (%tool-text-result
+                               (json-obj "path" (namestring saved-path)
+                                         "fact_count" (getf summary :fact-count)
+                                         "rule_count" (getf summary :rule-count)
+                                         "bytes" (getf summary :bytes))))))
+           (error (c)
+             (%jsonrpc-ok id (%tool-text-result (json-obj "error" (format nil "~A" c))
+                                                :is-error t))))))
+
+      ((string= tool-name "rhema_load_dron")
+       (let ((path (json-get args "path"))
+             (merge-arg (json-get args "merge" :false)))
+         (unless (and (stringp path) (plusp (length path)))
+           (return-from %dispatch-tool-call
+             (%jsonrpc-err id -32602 "Missing required argument: path (string)")))
+         (handler-case
+             (let ((merge (eq merge-arg t)))
+               (multiple-value-bind (_loaded-store summary)
+                   (%call-dron-loader store path merge)
+                 (declare (ignore _loaded-store))
+                 (%jsonrpc-ok id
+                              (%tool-text-result
+                               (json-obj "path" (namestring (getf summary :path))
+                                         "merged" (if merge t :false)
+                                         "facts_loaded" (getf summary :facts-loaded)
+                                         "rules_loaded" (getf summary :rules-loaded)
+                                         "fact_count" (getf summary :fact-count)
+                                         "rule_count" (getf summary :rule-count))))))
            (error (c)
              (%jsonrpc-ok id (%tool-text-result (json-obj "error" (format nil "~A" c))
                                                 :is-error t))))))

@@ -316,6 +316,212 @@
                (assert-true (search "**connected**" index-md)))))
       (%delete-dir-tree out-dir))))
 
+(deftest test-obsidian-vault-import-and-reachability
+  (let ((vault-dir (%make-temp-dir "rhema-obsidian-import"))
+        (roundtrip-dir (%make-temp-dir "rhema-obsidian-rt")))
+    (unwind-protect
+         (progn
+           ;; Create hidden dir & _index.md (both must be skipped), plus nested notes
+           (let ((hidden-dir (merge-pathnames ".obsidian/" vault-dir))
+                 (trash-dir (merge-pathnames ".trash/" vault-dir))
+                 (sub-dir (merge-pathnames "projects/" vault-dir)))
+             (uiop:ensure-all-directories-exist (list hidden-dir trash-dir sub-dir))
+             (with-open-file (s (merge-pathnames "app.md" hidden-dir)
+                                :direction :output :if-exists :supersede :external-format :utf-8)
+               (write-string "# Hidden" s))
+             (with-open-file (s (merge-pathnames "old.md" trash-dir)
+                                :direction :output :if-exists :supersede :external-format :utf-8)
+               (write-string "# Trash" s))
+             (with-open-file (s (merge-pathnames "_index.md" vault-dir)
+                                :direction :output :if-exists :supersede :external-format :utf-8)
+               (write-string "---\ntitle: \"MOC\"\n---\n- [[Alpha]]\n" s))
+             (with-open-file (s (merge-pathnames "Alpha.md" vault-dir)
+                                :direction :output :if-exists :supersede :external-format :utf-8)
+               (format s "---~%title: \"Alpha Note\"~%tags:~%  - \"research\"~%  - lisp~%priority: 10~%weight: 1.5~%active: true~%---~%~%# Alpha~%~%See [[Beta|Beta Alias]] and [[Gamma#Section|G]].~%```~%[[IgnoredInFence]]~%```~%Also inline #graph-theory note.~%"))
+             (with-open-file (s (merge-pathnames "Beta.md" sub-dir)
+                                :direction :output :if-exists :supersede :external-format :utf-8)
+               (format s "---~%title: \"Beta Note\"~%tags: [engineering, \"graph-db\"]~%status: \"active\"~%archived: false~%---~%~%Links to [[projects/Gamma]] and [[Delta]].~%"))
+             (with-open-file (s (merge-pathnames "Gamma.md" sub-dir)
+                                :direction :output :if-exists :supersede :external-format :utf-8)
+               (format s "# Gamma Heading~%~%No outgoing links.~%")))
+           (multiple-value-bind (imp summary)
+               (rhema.obsidian:import-vault vault-dir)
+             (assert-equal 3 (getf summary :note-count))
+             (assert-true (rhema:fact-present-p imp :note "Alpha" "Alpha Note"))
+             (assert-true (rhema:fact-present-p imp :note "projects/Beta" "Beta Note"))
+             (assert-true (rhema:fact-present-p imp :note "projects/Gamma" "Gamma Heading"))
+             (assert-true (not (rhema:fact-present-p imp :note "_index" "MOC")))
+             (assert-true (rhema:fact-present-p imp :note-tag "Alpha" "research"))
+             (assert-true (rhema:fact-present-p imp :note-tag "Alpha" "lisp"))
+             (assert-true (rhema:fact-present-p imp :note-tag "Alpha" "graph-theory"))
+             (assert-true (rhema:fact-present-p imp :note-tag "projects/Beta" "engineering"))
+             (assert-true (rhema:fact-present-p imp :note-tag "projects/Beta" "graph-db"))
+             (assert-true (rhema:fact-present-p imp :note-prop "Alpha" "priority" 10))
+             (assert-true (rhema:fact-present-p imp :note-prop "Alpha" "weight" 1.5d0))
+             (assert-true (rhema:fact-present-p imp :note-prop "Alpha" "active" t))
+             (assert-true (rhema:fact-present-p imp :note-prop "projects/Beta" "status" "active"))
+             (assert-true (rhema:fact-present-p imp :note-prop "projects/Beta" "archived" :false))
+             (assert-true (rhema:fact-present-p imp :links-to "Alpha" "projects/Beta"))
+             (assert-true (rhema:fact-present-p imp :links-to "Alpha" "projects/Gamma"))
+             (assert-true (rhema:fact-present-p imp :links-to "projects/Beta" "projects/Gamma"))
+             (assert-true (rhema:fact-present-p imp :links-to "projects/Beta" "Delta"))
+             (assert-true (not (rhema:fact-present-p imp :links-to "Alpha" "IgnoredInFence"))))
+
+           ;; End-to-end export-obsidian-vault -> import-obsidian-vault -> Datalog reachability
+           (let ((src-store (rhema:make-store))
+                 (dst-store (rhema:make-store)))
+             (rhema:assert-fact src-store :person "Alice")
+             (rhema:assert-fact src-store :person "Bob")
+             (rhema:assert-fact src-store :person "Carol")
+             (rhema:assert-fact src-store :knows "Alice" "Bob")
+             (rhema:assert-fact src-store :knows "Bob" "Carol")
+             (rhema:add-rule src-store '(connected ?x ?y) '((knows ?x ?y)))
+             (rhema:add-rule src-store '(connected ?x ?z) '((connected ?x ?y) (knows ?y ?z)))
+             (rhema.obsidian:export-obsidian-vault src-store roundtrip-dir :vault-name "Roundtrip")
+             (rhema.obsidian:import-obsidian-vault roundtrip-dir dst-store)
+             (rhema:add-rule dst-store '(reach ?x ?y) '((links-to ?x ?y)))
+             (rhema:add-rule dst-store '(reach ?x ?z) '((reach ?x ?y) (links-to ?y ?z)))
+             (multiple-value-bind (tuples _b)
+                 (rhema:query dst-store '(reach "Alice" ?dest))
+               (declare (ignore _b))
+               (assert-equal '((:REACH "Alice" "Bob") (:REACH "Alice" "Carol")) tuples))
+             ;; Directed edges must NOT reverse through ## Incoming sections
+             (assert-true (null (rhema:query dst-store '(reach "Carol" ?dest))))))
+      (%delete-dir-tree vault-dir)
+      (%delete-dir-tree roundtrip-dir))))
+
+;;; ============================================================
+;;; 4b. DRON Parser, Formatter & Store Persistence Tests
+;;; ============================================================
+
+(deftest test-dron-parser-and-formatter-roundtrip
+  (let* ((sample "; header comment
+(nil #t #f () 0 42 -7 0xff -0x10 9223372036854775807 -9223372036854775808 1.0 -0.5 1e-3 \"hello\\n\\r\\t\\0\\\"\\\\\\x7f\" #x\"deadbeef\" #x\"\" foo -> + - t :kw :false @hero/1 ^Entity {:id @hero :hp 100 :a \"first\" :a \"second\"} #Vec2 (1.0 2.0))")
+         (parsed (rhema.dron:dron-parse sample)))
+    (assert-true (listp parsed))
+    (assert-equal 27 (length parsed))
+    (assert-true (rhema.dron:dron-nil-p (nth 0 parsed)))
+    (assert-equal t (nth 1 parsed))
+    (assert-true (rhema.dron:dron-false-p (nth 2 parsed)))
+    (assert-equal nil (nth 3 parsed))
+    (assert-equal 0 (nth 4 parsed))
+    (assert-equal 42 (nth 5 parsed))
+    (assert-equal -7 (nth 6 parsed))
+    (assert-equal 255 (nth 7 parsed))
+    (assert-equal -16 (nth 8 parsed))
+    (assert-equal 9223372036854775807 (nth 9 parsed))
+    (assert-equal -9223372036854775808 (nth 10 parsed))
+    (assert-equal 1.0d0 (nth 11 parsed))
+    (assert-equal -0.5d0 (nth 12 parsed))
+    (assert-equal 0.001d0 (nth 13 parsed))
+    (assert-equal (format nil "hello~%~C~C~C\"\\~C"
+                          #\Return #\Tab (code-char 0) (code-char #x7f))
+                  (nth 14 parsed))
+    (assert-true (rhema.dron:dron-bytes-p (nth 15 parsed)))
+    (assert-equal '(222 173 190 239) (coerce (nth 15 parsed) 'list))
+    (assert-equal 0 (length (nth 16 parsed)))
+    (assert-true (rhema.dron:dron-symbol-p (nth 17 parsed)))
+    (assert-equal "foo" (rhema.dron:dron-symbol-name (nth 17 parsed)))
+    (assert-equal "->" (rhema.dron:dron-symbol-name (nth 18 parsed)))
+    (assert-equal "t" (rhema.dron:dron-symbol-name (nth 21 parsed)))
+    (assert-true (rhema.dron:dron-keyword-p (nth 22 parsed)))
+    (assert-equal "kw" (rhema.dron:dron-keyword-name (nth 22 parsed)))
+    (assert-equal "false" (rhema.dron:dron-keyword-name (nth 23 parsed)))
+    (assert-true (rhema.dron:dron-ref-p (nth 24 parsed)))
+    (assert-equal "hero/1" (rhema.dron:dron-ref-name (nth 24 parsed)))
+    (let ((ent (nth 25 parsed))
+          (vec (nth 26 parsed)))
+      ;; Wait: 28 items: 0..27 -> index 25 is ^Entity, index 26 is #Vec2
+      (assert-true (rhema.dron:dron-tagged-p ent))
+      (assert-equal "Entity" (rhema.dron:dron-tagged-tag ent))
+      (let ((m (rhema.dron:dron-tagged-value ent)))
+        (assert-true (rhema.dron:dron-map-p m))
+        (assert-equal 3 (length (rhema.dron:dron-map-entries m)))
+        (assert-equal "second" (rhema.dron:dron-map-get m :a)))
+      (assert-true (rhema.dron:dron-tagged-p vec))
+      (assert-equal "Vec2" (rhema.dron:dron-tagged-tag vec))
+      (assert-equal '(1.0d0 2.0d0) (rhema.dron:dron-tagged-value vec)))
+    ;; Compact and pretty formatter round-trip
+    (dolist (pretty-flag '(nil t))
+      (let* ((formatted (rhema.dron:dron-format parsed :pretty pretty-flag))
+             (reparsed (rhema.dron:dron-parse formatted)))
+        (assert-true (rhema.dron:dron-equal parsed reparsed)
+                     (format nil "Round-trip failed (pretty=~S)" pretty-flag))))
+    ;; CL interop helpers
+    (let ((cl-val (rhema.dron:dron->cl (rhema.dron:dron-parse "{:a 1 :b (#t #f \"hi\")}"))))
+      (assert-equal 1 (gethash :a cl-val))
+      (assert-equal '(t nil "hi") (gethash :b cl-val)))
+    ;; Negative zero preservation, map order preservation, plain CL formatting
+    (let ((neg-zero (rhema.dron:dron-parse "-0.0")))
+      (assert-true (minusp (float-sign neg-zero)))
+      (assert-equal "-0.0" (rhema.dron:dron-format neg-zero)))
+    (assert-equal "(:a 1 :b \"x\")" (rhema.dron:dron-format '(:a 1 :b "x")))
+    (assert-equal "{:z 1 :a 2}"
+                  (rhema.dron:dron-format (rhema.dron:dron-parse "{:z 1 :a 2}"))))
+
+  ;; Depth limit check (> 128)
+  (let ((deep (with-output-to-string (out)
+                (dotimes (i 140) (declare (ignorable i)) (write-char #\( out))
+                (write-char #\1 out)
+                (dotimes (i 140) (declare (ignorable i)) (write-char #\) out)))))
+    (assert-signals rhema.dron:dron-parse-error
+      (rhema.dron:dron-parse deep)))
+
+  ;; Syntax & overflow error cases
+  (dolist (bad '("" "   ; only comment\n" "\"unterminated" "\"bad\\q\"" "\"bad\\x1\""
+                 "#z" "#t1" "#x\"abc\"" "#x\"zz\"" "#x\"aa" "(" "(1 2" "{" "{:a}"
+                 ")" "}" ":" "@" "^" "^Tag" "123abc" "12." "1e" "0x"
+                 "9223372036854775808" "-9223372036854775809" "1e500" "1 2"))
+    (assert-signals rhema.dron:dron-parse-error
+      (rhema.dron:dron-parse bad))))
+
+(deftest test-dron-store-save-and-load
+  (let* ((s1 (rhema:make-store))
+         (tmp-dir (%make-temp-dir "rhema-dron-store"))
+         (dron-path (merge-pathnames "knowledge.dron" tmp-dir)))
+    (unwind-protect
+         (progn
+           (rhema:assert-fact s1 :node "a")
+           (rhema:assert-fact s1 :node "b")
+           (rhema:assert-fact s1 :node "c")
+           (rhema:assert-fact s1 :node "lonely")
+           (rhema:assert-fact s1 :edge "a" "b")
+           (rhema:assert-fact s1 :edge "b" "c")
+           (rhema:assert-fact s1 :meta "a" 42 1.5d0 t nil :false)
+           (rhema:add-rule s1 '(path ?x ?y) '((edge ?x ?y)) :name :base-path)
+           (rhema:add-rule s1 '(path ?x ?z) '((path ?x ?y) (edge ?y ?z)) :name :step-path)
+           (rhema:add-rule s1 '(isolated ?x)
+                           '((node ?x) (not (edge ?x ?_)) (not (edge ?_ ?x)))
+                           :name "isolated-rule")
+           ;; In-memory string round-trip
+           (let* ((dron-text (rhema.dron:store->dron s1))
+                  (s2 (rhema.dron:dron->store dron-text)))
+             (assert-equal (rhema:edb-facts s1) (rhema:edb-facts s2))
+             (assert-equal (length (rhema:all-rules s1)) (length (rhema:all-rules s2)))
+             (assert-equal (rhema:query s1 '(path "a" ?to))
+                           (rhema:query s2 '(path "a" ?to)))
+             (assert-equal (rhema:query s1 '(isolated ?x))
+                           (rhema:query s2 '(isolated ?x))))
+           ;; File save-store-dron / load-store-dron round-trip
+           (rhema.dron:save-store-dron s1 dron-path)
+           (assert-true (probe-file dron-path))
+           (let ((s3 (rhema:make-store)))
+             (rhema:assert-fact s3 :stale "should-be-cleared")
+             (rhema.dron:load-store-dron dron-path s3)
+             (assert-true (not (rhema:fact-present-p s3 :stale "should-be-cleared")))
+             (assert-equal (rhema:edb-facts s1) (rhema:edb-facts s3))
+             (assert-equal '((:PATH "a" "b") (:PATH "a" "c"))
+                           (rhema:query s3 '(path "a" ?to)))
+             (let ((exp (rhema:explain s3 :path "a" "c")))
+               (assert-equal :idb (getf exp :source))
+               (assert-equal :step-path (getf exp :rule)))
+             ;; Merge load preserves existing facts and avoids duplicating rules
+             (rhema:assert-fact s3 :extra "kept")
+             (rhema.dron:load-store-dron dron-path s3 :merge t)
+             (assert-true (rhema:fact-present-p s3 :extra "kept"))
+             (assert-equal 3 (length (rhema:all-rules s3)))))
+      (%delete-dir-tree tmp-dir))))
+
 ;;; ============================================================
 ;;; 5. Clython Bridge Tests
 ;;; ============================================================
@@ -381,7 +587,9 @@ rhema.rollback()"
 
 (deftest test-mcp-stdio-end-to-end
   (let* ((out-dir (%make-temp-dir "rhema-mcp-obsidian"))
-         (out-dir-str (namestring out-dir)))
+         (out-dir-str (namestring out-dir))
+         (dron-dir (%make-temp-dir "rhema-mcp-dron"))
+         (dron-path-str (namestring (merge-pathnames "snapshot.dron" dron-dir))))
     (unwind-protect
          (let* ((requests
                   (list
@@ -456,7 +664,29 @@ rhema.rollback()"
                    (rhema:json-encode
                     (rhema:json-obj "jsonrpc" "2.0" "id" 13 "method" "tools/call"
                                     "params" (rhema:json-obj "name" "rhema_export_obsidian"
-                                                             "arguments" (rhema:json-obj "output_dir" out-dir-str))))))
+                                                             "arguments" (rhema:json-obj "output_dir" out-dir-str))))
+                   (rhema:json-encode
+                    (rhema:json-obj "jsonrpc" "2.0" "id" 14 "method" "tools/call"
+                                    "params" (rhema:json-obj "name" "rhema_save_dron"
+                                                             "arguments" (rhema:json-obj "path" dron-path-str))))
+                   (rhema:json-encode
+                    (rhema:json-obj "jsonrpc" "2.0" "id" 15 "method" "tools/call"
+                                    "params" (rhema:json-obj "name" "rhema_assert"
+                                                             "arguments" (rhema:json-obj "predicate" "edge"
+                                                                                         "args" '("c" "d")))))
+                   (rhema:json-encode
+                    (rhema:json-obj "jsonrpc" "2.0" "id" 16 "method" "tools/call"
+                                    "params" (rhema:json-obj "name" "rhema_load_dron"
+                                                             "arguments" (rhema:json-obj "path" dron-path-str))))
+                   (rhema:json-encode
+                    (rhema:json-obj "jsonrpc" "2.0" "id" 17 "method" "tools/call"
+                                    "params" (rhema:json-obj "name" "rhema_import_obsidian"
+                                                             "arguments" (rhema:json-obj "vault_dir" out-dir-str))))
+                   (rhema:json-encode
+                    (rhema:json-obj "jsonrpc" "2.0" "id" 18 "method" "tools/call"
+                                    "params" (rhema:json-obj "name" "rhema_query"
+                                                             "arguments" (rhema:json-obj "predicate" "links-to"
+                                                                                         "args" '("a" "?to")))))))
                 (input-str (format nil "~{~A~%~}" requests))
                 (output-str
                   (with-input-from-string (in input-str)
@@ -468,36 +698,41 @@ rhema.rollback()"
                 (lines (remove-if (lambda (l) (string= l ""))
                                   (uiop:split-string output-str :separator '(#\Newline))))
                 (responses (mapcar #'rhema:json-parse lines)))
-           ;; 14 input lines minus 1 notification = 13 responses
-           (assert-equal 13 (length responses))
-           ;; id 1: initialize
-           (assert-equal "2024-11-05"
-                         (rhema:json-get (rhema:json-get (nth 0 responses) "result") "protocolVersion"))
-           ;; id 2: tools/list (notifications/initialized produced no response!)
-           (assert-equal 2 (rhema:json-get (nth 1 responses) "id"))
-           (assert-equal 7 (length (rhema:json-get (rhema:json-get (nth 1 responses) "result") "tools")))
-           ;; id 7: reach("a", ?to) -> ("a","b"), ("a","c")
-           (let* ((q7-text (rhema:json-get
-                            (first (rhema:json-get (rhema:json-get (nth 6 responses) "result") "content"))
-                            "text"))
-                  (q7-data (rhema:json-parse q7-text)))
-             (assert-equal 2 (rhema:json-get q7-data "count")))
-           ;; id 8: explain reach("a", "c")
-           (let* ((e8-text (rhema:json-get
-                            (first (rhema:json-get (rhema:json-get (nth 7 responses) "result") "content"))
-                            "text"))
-                  (e8-data (rhema:json-parse e8-text)))
-             (assert-equal t (rhema:json-get e8-data "present")))
-           ;; id 12: after rollback, reach("a", ?to) still count = 2 (not 3)
-           (let* ((q12-text (rhema:json-get
-                             (first (rhema:json-get (rhema:json-get (nth 11 responses) "result") "content"))
-                             "text"))
-                  (q12-data (rhema:json-parse q12-text)))
-             (assert-equal 2 (rhema:json-get q12-data "count")))
-           ;; id 13: obsidian export wrote _index.md & entity files
-           (assert-true (probe-file (merge-pathnames "_index.md" out-dir)))
-           (assert-true (probe-file (merge-pathnames "a.md" out-dir))))
-      (%delete-dir-tree out-dir))))
+           (flet ((resp-data (idx)
+                    (rhema:json-parse
+                     (rhema:json-get
+                      (first (rhema:json-get (rhema:json-get (nth idx responses) "result") "content"))
+                      "text"))))
+             ;; 19 input lines minus 1 notification = 18 responses
+             (assert-equal 18 (length responses))
+             ;; id 1: initialize
+             (assert-equal "2024-11-05"
+                           (rhema:json-get (rhema:json-get (nth 0 responses) "result") "protocolVersion"))
+             ;; id 2: tools/list (10 tools including DRON & Obsidian import)
+             (assert-equal 2 (rhema:json-get (nth 1 responses) "id"))
+             (assert-equal 10 (length (rhema:json-get (rhema:json-get (nth 1 responses) "result") "tools")))
+             ;; id 7: reach("a", ?to) -> ("a","b"), ("a","c")
+             (assert-equal 2 (rhema:json-get (resp-data 6) "count"))
+             ;; id 8: explain reach("a", "c")
+             (assert-equal t (rhema:json-get (resp-data 7) "present"))
+             ;; id 12: after rollback, reach("a", ?to) still count = 2 (not 3)
+             (assert-equal 2 (rhema:json-get (resp-data 11) "count"))
+             ;; id 13: obsidian export wrote _index.md & entity files
+             (assert-true (probe-file (merge-pathnames "_index.md" out-dir)))
+             (assert-true (probe-file (merge-pathnames "a.md" out-dir)))
+             ;; id 14: rhema_save_dron wrote .dron file with 2 facts & 2 rules
+             (assert-true (probe-file dron-path-str))
+             (assert-equal 2 (rhema:json-get (resp-data 13) "fact_count"))
+             (assert-equal 2 (rhema:json-get (resp-data 13) "rule_count"))
+             ;; id 16: rhema_load_dron restored snapshot (clearing c->d)
+             (assert-equal 2 (rhema:json-get (resp-data 15) "fact_count"))
+             (assert-equal 2 (rhema:json-get (resp-data 15) "rule_count"))
+             ;; id 17: rhema_import_obsidian imported notes & links
+             (assert-equal 3 (rhema:json-get (resp-data 16) "note_count"))
+             ;; id 18: links-to("a", ?to) includes "b"
+             (assert-equal 1 (rhema:json-get (resp-data 17) "count"))))
+      (%delete-dir-tree out-dir)
+      (%delete-dir-tree dron-dir))))
 
 ;;; ============================================================
 ;;; Runner
@@ -519,6 +754,9 @@ rhema.rollback()"
   (test-socket-server-tcp-and-unix-loopback)
   (test-legacy-library-server-shim)
   (test-obsidian-vault-export)
+  (test-obsidian-vault-import-and-reachability)
+  (test-dron-parser-and-formatter-roundtrip)
+  (test-dron-store-save-and-load)
   (test-clython-bridge-safe-and-functional)
   (test-json-parser-and-emitter)
   (test-mcp-stdio-end-to-end)

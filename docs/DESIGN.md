@@ -449,16 +449,19 @@ To make Rhema lightweight, embeddable, and CI-friendly on bare SBCL (without req
         │
         ▼
      :rhema  (package, datalog, rollback, server, mcp)
-     ├──▶ :rhema/obsidian  (Markdown vault + _index.md MOC exporter)
+     ├──▶ :rhema/dron      (S-expression DRON parser/formatter & .dron store persistence)
+     ├──▶ :rhema/obsidian  (Markdown vault + _index.md MOC exporter & recursive importer)
      ├──▶ :rhema/clython   (dynamic bridge to exokomodo/clython)
      └──▶ :rhema/tests     (end-to-end test suite via asdf:test-system)
 ```
 
 ### Key Architectural Decisions
 
-1. **Zero Quicklisp runtime dependencies:** `:rhema` depends solely on `:uiop` (bundled with ASDF) and SBCL's built-in `sb-bsd-sockets`. JSON parsing/serialization (`src/mcp.lisp`), stratified Datalog (`src/datalog.lisp`), and undo-log/snapshot rollback (`src/rollback.lisp`) are implemented in pure Common Lisp.
+1. **Zero Quicklisp runtime dependencies:** `:rhema` depends solely on `:uiop` (bundled with ASDF) and SBCL's built-in `sb-bsd-sockets`. JSON parsing/serialization (`src/mcp.lisp`), stratified Datalog (`src/datalog.lisp`), undo-log/snapshot rollback (`src/rollback.lisp`), S-expression DRON codec (`src/dron.lisp`), and Obsidian Markdown export/import (`src/obsidian.lisp`) are implemented in pure Common Lisp.
 2. **Stratified Datalog with semi-naive fixpoint & provenance:** Supports ground fact assertion/retraction, positive & `(not ...)` negated body literals (including existential wildcards `?_` and comparisons `=`, `/=`, `<`, `<=`, `>`, `>=`), Bellman-Ford stratification cycle detection, semi-naive incremental evaluation, and recursive derivation provenance trees (`explain`).
 3. **Transactional checkpoint/rollback:** `with-transaction`, `begin-transaction`, `commit-transaction`, `rollback-transaction` maintain an undo log and committed change journal over EDB facts and rules, alongside deep `make-snapshot` / `restore-snapshot`.
 4. **Protocol-compatible socket server (`src/server.lisp` + `library/server.lisp`):** Supports both Unix domain sockets and loopback TCP while preserving the `===RHEMA-BEGIN===` / `===RHEMA-END===` framing protocol. `library/server.lisp` exposes `:rhema-server` as a backwards-compatible shim so `scripts/init.lisp.template` and `scripts/sbcl-repl.sh` remain valid.
-5. **Pure-CL MCP stdio server (`src/mcp.lisp`):** Implements JSON-RPC 2.0 over stdin/stdout (`initialize`, `notifications/initialized`, `tools/list`, `tools/call`) exposing `rhema_assert`, `rhema_retract`, `rhema_add_rule`, `rhema_query`, `rhema_explain`, `rhema_transaction`, and `rhema_export_obsidian`.
-6. **Dynamic Clython bridge (`src/clython-bridge.lisp`):** Probes `(asdf:find-system :clython nil)` and its dependencies dynamically so `:rhema/clython` loads cleanly even when `:clython` or `:cl-ppcre` is not installed, while providing full bidirectional `import rhema` bindings when available.
+5. **Pure-CL MCP stdio server (`src/mcp.lisp`):** Implements JSON-RPC 2.0 over stdin/stdout (`initialize`, `notifications/initialized`, `tools/list`, `tools/call`) exposing `rhema_assert`, `rhema_retract`, `rhema_add_rule`, `rhema_query`, `rhema_explain`, `rhema_transaction`, `rhema_export_obsidian`, `rhema_import_obsidian`, `rhema_save_dron`, and `rhema_load_dron`.
+6. **S-expression DRON persistence (`src/dron.lisp`):** Full text parser and formatter matching Summa DRON syntax, serializing ground EDB facts and Datalog rules via `store->dron`, `dron->store`, `save-store-dron`, and `load-store-dron`.
+7. **Bidirectional Obsidian vault sync (`src/obsidian.lisp`):** Exports entity notes and `_index.md` MOCs, and recursively imports `.md` vaults (skipping hidden dirs and `_index.md`) into normalized `:note`, `:note-tag`, `:links-to`, and `:note-prop` facts.
+8. **Dynamic Clython bridge (`src/clython-bridge.lisp`):** Probes `(asdf:find-system :clython nil)` and its dependencies dynamically so `:rhema/clython` loads cleanly even when `:clython` or `:cl-ppcre` is not installed, while providing full bidirectional `import rhema` bindings when available.
