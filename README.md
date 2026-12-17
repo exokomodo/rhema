@@ -145,7 +145,7 @@ exercise for the reader.
 
 ## License
 
-[CC0 1.0 Universal](LICENSE)
+[MIT No Attribution (MIT-0)](LICENSE)
 
 ## Contributors
 

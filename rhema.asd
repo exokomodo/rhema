@@ -3,7 +3,7 @@
 (defsystem :rhema
   :description "Lean, composable Common Lisp stratified Datalog, transactional store, socket REPL, and MCP library"
   :version "0.2.0"
-  :license "CC0-1.0"
+  :license "MIT-0"
   :depends-on (:uiop)
   :serial t
   :components ((:module "src"
@@ -17,7 +17,7 @@
 (defsystem :rhema/dron
   :description "S-expression DRON codec and store persistence for Rhema"
   :version "0.2.0"
-  :license "CC0-1.0"
+  :license "MIT-0"
   :depends-on (:rhema)
   :serial t
   :components ((:module "src"
@@ -26,7 +26,7 @@
 (defsystem :rhema/obsidian
   :description "Obsidian Markdown vault exporter and importer for Rhema stores"
   :version "0.2.0"
-  :license "CC0-1.0"
+  :license "MIT-0"
   :depends-on (:rhema)
   :serial t
   :components ((:module "src"
@@ -35,7 +35,7 @@
 (defsystem :rhema/clython
   :description "Dynamic bridge between Rhema and exokomodo/clython"
   :version "0.2.0"
-  :license "CC0-1.0"
+  :license "MIT-0"
   :depends-on (:rhema)
   :serial t
   :components ((:module "src"
@@ -44,7 +44,7 @@
 (defsystem :rhema/tests
   :description "Test suite for Rhema"
   :version "0.2.0"
-  :license "CC0-1.0"
+  :license "MIT-0"
   :depends-on (:rhema :rhema/dron :rhema/obsidian :rhema/clython)
   :serial t
   :components ((:module "tests"
